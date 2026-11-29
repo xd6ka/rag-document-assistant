@@ -21,6 +21,7 @@ import numpy as np
 
 from . import config
 from .embeddings import embed_query
+from .query_split import split_question
 from .rerank import rerank_candidates
 from .store import DocumentStore, RetrievedChunk
 
@@ -78,6 +79,7 @@ class Retriever:
         embed_model: Optional[str] = None,
         rerank_model: Optional[str] = None,
         source_quota: Optional[int] = None,
+        split: Optional[bool] = None,
     ) -> list[RetrievedChunk]:
         """``rerank`` toggles MMR; ``cross_encoder`` toggles stage 2 (None = config).
 
@@ -89,21 +91,76 @@ class Retriever:
         global top-k (None = ``config.SOURCE_QUOTA``, 0 = off). The candidate budget
         is unchanged: with 8 documents and a quota of 3, that is 24 candidates, just
         spread over every paper rather than over whichever one the question resembles.
+
+        ``split`` turns a two-ask question into two queries, each of which is
+        retrieved and reranked against its own clause (None = ``config.QUERY_SPLIT``).
+        The blocks are then interleaved one clause at a time, so a four-block prompt
+        cannot be spent entirely on the first ask.
         """
         use_cross_encoder = config.RERANK_ENABLED if cross_encoder is None else cross_encoder
         quota = config.SOURCE_QUOTA if source_quota is None else source_quota
-        embedding = embed_query(question, model_name=embed_model)
-        if quota > 0 and hasattr(self.store, "query_per_source"):
-            candidates = self.store.query_per_source(embedding, quota, sources=sources)
-        else:
-            candidates = self.store.query(embedding, retrieve_k or config.RETRIEVE_K, sources=sources)
-        self.last_stages = {"cross_encoder": use_cross_encoder, "mmr": rerank,
-                            "source_quota": quota}
-
-        if use_cross_encoder:
-            candidates = rerank_candidates(question, candidates, model_name=rerank_model)
-
+        use_split = config.QUERY_SPLIT if split is None else split
         final_k = k or config.CONTEXT_K
+
+        clauses = split_question(question) if use_split else [question]
+        self.last_stages = {"cross_encoder": use_cross_encoder, "mmr": rerank,
+                            "source_quota": quota, "split": len(clauses) > 1}
+
+        if len(clauses) > 1:
+            # Per clause, a per-document quota even when the global one is off: a single
+            # global top-k per clause would repeat the same-document failure twice.
+            clause_quota = quota if quota > 0 else config.CLAUSE_QUOTA
+            pools = [
+                self._clause_pool(clause, clause_quota, retrieve_k or config.RETRIEVE_K, sources,
+                                  use_cross_encoder, embed_model, rerank_model)
+                for clause in clauses
+            ]
+            per_clause = max(1, config.CLAUSE_BLOCKS)
+            blocks: list[RetrievedChunk] = []
+            for rank in range(per_clause):
+                for pool in pools:
+                    if rank < len(pool):
+                        blocks.append(pool[rank])
+            # Each ask gets its own share of the prompt: a question with two facts is
+            # asked twice and answered from two places, so k blocks split between them
+            # would be k/2 each. The budget is stated per clause instead.
+            return _dedupe(blocks)[:per_clause * len(clauses)]
+
+        candidates = self._clause_pool(question, quota, retrieve_k or config.RETRIEVE_K, sources,
+                                       use_cross_encoder, embed_model, rerank_model)
         if not rerank:
             return candidates[:final_k]
         return mmr_select(candidates, final_k, config.MMR_LAMBDA)
+
+    def _clause_pool(
+        self,
+        clause: str,
+        quota: int,
+        retrieve_k: int,
+        sources: Optional[Sequence[str]],
+        cross_encoder: bool,
+        embed_model: Optional[str],
+        rerank_model: Optional[str],
+    ) -> list[RetrievedChunk]:
+        """Candidates for one clause, ranked by that clause and not by the joint question."""
+        embedding = embed_query(clause, model_name=embed_model)
+        if quota > 0 and hasattr(self.store, "query_per_source"):
+            candidates = self.store.query_per_source(embedding, quota, sources=sources)
+        else:
+            candidates = self.store.query(embedding, retrieve_k, sources=sources)
+        if cross_encoder:
+            candidates = rerank_candidates(clause, candidates, model_name=rerank_model)
+        return sorted(candidates, key=lambda chunk: chunk.relevance, reverse=True)
+
+
+def _dedupe(chunks: Sequence[RetrievedChunk]) -> list[RetrievedChunk]:
+    """Drop a chunk that is already in the list (overlapping chunks share text)."""
+    seen: set[tuple] = set()
+    kept: list[RetrievedChunk] = []
+    for chunk in chunks:
+        key = (chunk.source, chunk.page, chunk.text[:80])
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(chunk)
+    return kept

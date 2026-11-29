@@ -136,6 +136,17 @@ MMR_LAMBDA = float(os.getenv("MMR_LAMBDA", "0.7"))  # 1.0 = pure relevance, 0.0 
 # candidate budget with coverage guaranteed; it costs one index query per document.
 SOURCE_QUOTA = int(os.getenv("SOURCE_QUOTA", "0"))
 
+# Split a question into its separate asks and query each one (0 = off).
+# One query with two intents loses the second one in both stages: measured on eight
+# papers, the page carrying the second number ranked 11th and 23rd inside its own
+# document under the joint question and 5th and 3rd under its own clause. When on,
+# each clause is retrieved with its own per-document quota (CLAUSE_QUOTA) so the
+# split does not just repeat the same-document failure twice, and the clauses take
+# turns filling the prompt (CLAUSE_BLOCKS each).
+QUERY_SPLIT = os.getenv("QUERY_SPLIT", "0").lower() in {"1", "true", "yes", "on"}
+CLAUSE_QUOTA = int(os.getenv("CLAUSE_QUOTA", "3"))
+CLAUSE_BLOCKS = int(os.getenv("CLAUSE_BLOCKS", "2"))
+
 # --- reranking --------------------------------------------------------------
 # Cross-encoder over the candidate set: joint (query, passage) scoring, one forward
 # pass per candidate. English-only model — swap it for a multilingual checkpoint
