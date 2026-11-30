@@ -95,6 +95,30 @@ def trim_block(text: str, question: str, budget: int) -> str:
     return selected
 
 
+def keep_sentences(text: str, question: str, limit: int) -> str:
+    """Keep at most ``limit`` sentences of a block: the ones the question supports.
+
+    ``trim_block`` spends a character budget, which is the wrong instrument when the
+    distractor *is* a block. A page that prints a results table next to the sentence
+    that summarises it gives a 3B model two equally plausible sources for the same
+    claim, and the model picks a row — 78.1% for a table row, 85.0% for the row under
+    it, on the same page, for the same question. Keeping only the best *sentences*
+    removes the table instead of shrinking it, because a table row has no content
+    words in common with the question: its cells are numbers.
+    """
+    if limit <= 0:
+        return text
+    sentences = split_premise(text)
+    if len(sentences) <= limit or not content_words(question):
+        return text
+    ranked = sorted(
+        range(len(sentences)),
+        key=lambda index: (-lexical_support(sentences[index], question), index),
+    )
+    keep = sorted(ranked[:limit])
+    return " ".join(sentences[index].strip() for index in keep)
+
+
 def build_prompt(
     question: str,
     contexts: Sequence[RetrievedChunk],
@@ -105,6 +129,7 @@ def build_prompt(
     blocks = []
     for number, chunk in enumerate(contexts, start=1):
         text = trim_block(chunk.text, question, limit)
+        text = keep_sentences(text, question, config.SENTENCES_PER_BLOCK)
         blocks.append(f"[{number}] {text}")
     context = "\n\n".join(blocks)
     # The file name and page live in a list *after* the text, not in front of it.

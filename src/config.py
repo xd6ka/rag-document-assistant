@@ -194,3 +194,8 @@ ENTAIL_THRESHOLD = float(os.getenv("ENTAIL_THRESHOLD", "0.35"))
 # words the question uses rather than cutting the block at an offset — see
 # src/generation.py:trim_block and the measured trade-off in the README.
 CONTEXT_BUDGET = int(os.getenv("CONTEXT_BUDGET", "400"))
+
+# Sentences per block, 0 = keep the block (subject to CONTEXT_BUDGET). One is the
+# evidence setting: a block that prints a table and the sentence summarising it gives
+# a small model two answers, and it picks a table row. Measured in the gate's README.
+SENTENCES_PER_BLOCK = int(os.getenv("SENTENCES_PER_BLOCK", "0"))
