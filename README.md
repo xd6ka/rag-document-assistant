@@ -537,6 +537,8 @@ rag-document-assistant/
 │   ├── citations.py     # sentence-level citation attribution checks
 │   ├── entailment.py    # sentence-level NLI: does the cited block actually say this?
 │   ├── generation.py    # prompt assembly, vendor-neutral client, retry/backoff, token streaming
+│   ├── query_split.py   # two-fact questions -> clauses, one retrieval pool per clause
+│   ├── claim_ask.py     # one clause per call: sentence / block / full-context scopes (off by default)
 │   ├── ingest.py        # PDF -> pages (with OCR fallback) -> boilerplate strip -> chunks -> embeddings -> store
 │   ├── ocr.py           # scanned-page fallback: PyMuPDF raster + RapidOCR, lazy engine
 │   └── clean.py         # running headers/footers: repeated edge-line detection, digits normalised
@@ -579,6 +581,7 @@ rag-document-assistant/
 │   ├── test_streaming.py   # 3 cases (token order, prompt content, no double generation)
 │   ├── test_prompt_budget.py # 6 cases (budget 0 keeps a block whole, irrelevant sentences dropped, order kept, Sources list layout)
 │   ├── test_clean.py       # 6 cases (repeated edge lines, digit normalisation, thresholds)
+│   ├── test_claim_ask.py   # 6 cases (table row loses to the prose sentence, block keeps number + subject, empty/short guards)
 │   └── test_eval_labels.py # 5 cases
 ├── data/                # source PDFs (git-ignored)
 ├── chroma_db/           # persisted vector store (git-ignored)
@@ -599,6 +602,7 @@ rag-document-assistant/
 - **Latency work happens on the prompt, and it is measured against a frozen index.** Trimming is the only lever that costs nothing and needs no new model, so `eval/measure_prompt.py` changes one variable at a time and a budget only ships if a full 25-question run keeps its accuracy. 250 chars is the counter-example that stayed in the README instead of being quietly deleted.
 - **File/page metadata goes behind the text, not in front of it.** A prompt like `[1] source: x.pdf, page 3\n\n<text>` is read by a 3B model as one sentence; the mapping moved to a `Sources:` list after the blocks, which fixed the only remaining answer-level defect caused by the prompt itself.
 - **Sentences are ranked, and the right sentence is not the question-shaped one.** `SENTENCES_PER_BLOCK` keeps the best *n* sentences of each block, ranked lexically against the question, to take a results table out of the prompt without touching the block budget. Measured on the gate's three two-fact questions it costs more than it buys (2/3 → 1/3 at three sentences, 0/3 at one), because the sentence carrying the number and the sentence that looks like the question are different sentences — GraphRAG answers 57% and 60% instead of 57% and 64%. Off by default, with tests, and the loss is in the README rather than in the default.
+- **Answering one clause at a time does not survive the measurement either.** `src/claim_ask.py` splits a two-fact question and answers each clause from its own evidence (`decomposed_answer`, six tests). Three scopes were run against the gate's three questions, all 1/3 against 2/3 for the plain prompt: one sentence per clause (the model refuses both questions — the subject and its number are neighbours, not the same sentence), one block per clause (refuses one level up, because the number and its system land in different blocks), and all blocks with only the question narrowed (answers `DPR 78.1%, BM25 43.9%` — a Table 5 row read without its header). What it proves is where the failure lives: the model is not confusing the two sub-questions, it is reading a table row and guessing the columns, and that is a context problem, not a decomposition problem.
 - **Local embeddings.** Indexing stays free and offline; the 18-page corpus indexes in seconds on CPU.
 - **Provider-agnostic generation.** The same pipeline runs on a hosted API or a local model; the vendor is a config value, and the offline path needs no account or card.
 
